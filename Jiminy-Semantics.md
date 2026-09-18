@@ -365,7 +365,390 @@ The result is the tuple `(E, P, O)`:
 
 ---
 
-## 5. Key differences between the two approaches
+## 5. Semantics at the code level (Python)
+
+All semantics live in the `Jiminy` class of `jiminy/engine.py`. Every public and
+private method carries a **Doxygen-style docstring** (`@param`, `@return`); these
+docstrings are the source of the generated API documentation
+(https://jiminy-framework.github.io/jiminy/). This section walks through each
+semantics **as implemented in Python**, quoting the Doxygen comments and the core
+algorithm.
+
+### 5.0 Building blocks: χ, detachment and attack
+
+**`contrary(x)`** — the contrariety operator χ:
+
+```python
+def contrary(self, x):
+    """
+    Return the set of conclusions contrary to `x` (the contrariness function chi).
+
+    @param x  a conclusion.
+    @return  set(elements) with `set()` if none.
+    """
+    return self.contrariness.get(x, set())
+```
+
+**`generate_arguments(context)`** — normative detachment with constitutive closure.
+Constitutive rules (`τ = c`) are fired to a fixpoint so that they expand the context
+with institutional facts; then regulative (`r`) and permissive (`p`) rules are applied:
+
+```python
+def generate_arguments(self, context):
+    """
+    Generate the normative arguments from a context via detachment.
+
+    Constitutive rules (tau='c') are fired to a fixpoint so that they expand the
+    context with institutional facts; then regulative (tau='r') and permissive
+    (tau='p') rules are applied to produce obligation/permission arguments.
+
+    @param context  iterable of brute facts (e.g. ['w1', 'w4']).
+    @return  list of `Argument` objects.
+    """
+    context = set(context)   # copy to avoid modifying external reference
+    args = []
+    changed = True
+
+    # --- FIXPOINT: apply constitutive norms until no new facts appear ---
+    while changed:
+        changed = False
+        for norm in self.norms:
+            if norm.tau == "c":  # constitutive rule
+                if all(b in context for b in norm.body):
+                    if norm.head not in context:
+                        context.add(norm.head)
+                        changed = True
+                    if not any(a.hd == norm.head and a.bd == tuple(norm.body)
+                               for a in args):
+                        args.append(Argument(norm.body, norm.head, norm))
+
+    # --- After closure, generate regulative + permissive arguments ---
+    for norm in self.norms:
+        if norm.tau != "c":  # r or p
+            if all(b in context for b in norm.body):
+                args.append(Argument(norm.body, norm.head, norm))
+
+    return args
+```
+
+**`attacks(A, B)`** — the Dung attack relation instantiated by χ:
+
+```python
+def attacks(self, A, B):
+    """
+    True if argument `A` attacks argument `B` (hd(B) in chi(hd(A))).
+
+    @param A  an `Argument`.
+    @param B  an `Argument`.
+    @return  bool.
+    """
+    return B.hd in self.contrary(A.hd)
+```
+
+### 5.1 Dispatcher: `compute_extension(X, semantics)`
+
+```python
+def compute_extension(self, X, semantics="priority"):
+    """
+    Compute an extension (accepted/rejected arguments) under a semantics.
+
+    @param X          iterable of arguments (or the context for 'naive').
+    @param semantics  one of 'priority', 'grounded', 'preferred', 'stable',
+                      'preferred_head' or 'naive'.
+    @return  (accepted, rejected) lists of `Argument`.
+    """
+    if semantics == "naive":
+        context = X
+        return self._compute_naive_two_phase(context)   # X is the CONTEXT here
+
+    arguments = X
+    if semantics == "grounded":
+        accepted, rejected = self._compute_grounded_extension(arguments)
+    elif semantics == "preferred":
+        accepted, rejected = self._compute_preferred_extension(arguments)
+    elif semantics == "preferred_head":
+        accepted, rejected = self._compute_preferred_head_extension(arguments)
+    elif semantics == "stable":
+        accepted, rejected = self._compute_stable_extension(arguments)
+    else:
+        accepted, rejected = self._compute_priority_extension_B2(arguments, debug=False)
+    return accepted, rejected
+```
+
+Note: for `naive`, `X` is the **raw context** (facts), not pre-generated arguments;
+for every other semantics `X` is the list of arguments produced by
+`generate_arguments`.
+
+### 5.2 `priority` — `_compute_priority_extension_B2`
+
+Prakken–Sartor style defeat with a four-stage pipeline over **conclusions (heads)**:
+
+```python
+def _compute_priority_extension_B2(self, arguments, debug=False):
+    """
+    PRIORITY semantics with:
+        • local priority comparison (pass 1)
+        • losers removed from contraries (B1)
+        • REEVALUATION of losers (B2 revival)
+        • final defeat propagation among winners
+
+    If debug=True → emit detailed traces via logger.debug().
+    """
+```
+
+The algorithm, step by step (as in the code):
+
+1. **Group by head.** `by_head = {hd: [args...]}` — several arguments may share the
+   same conclusion.
+2. **Pass 1 — local priority comparison.** For each head, `candidates = [head] +
+   contraries`; `best = max(candidates, key=lambda h: priorities.get(h, 0))`. If
+   `head == best` it is a **winner**, otherwise a **loser**. With an empty `priorities`
+   map every head is its own `best`, so everything wins (see section 3.1.5).
+3. **B1 — clean contraries.** Contraries that are losers are removed:
+   `cleaned = {h: {c for c in contrary(h) if c not in losers}}`. Losers must not be
+   allowed to defeat anyone.
+4. **B2 — revival.** Each loser is re-evaluated against the *cleaned* contraries: if
+   no surviving contrary is a winner with strictly higher priority, the loser is
+   **revived** into the winners.
+5. **Final defeat propagation.** Among winners, a head is accepted only if no contrary
+   winner has strictly higher priority; otherwise it is rejected.
+6. The accepted **arguments** are those whose head survived; the rest are rejected.
+
+### 5.3 `naive` — `_compute_naive_two_phase`
+
+```python
+def _compute_naive_two_phase(self, context):
+    """
+    Two-phase Naive semantics (Jiminy-style):
+    1. Naive extension over institutional arguments (τ=c)
+    2. Regenerate obligations/permissions using the institutional fixpoint
+    3. Naive extension again over τ=r/p arguments
+    """
+```
+
+The core is a **greedy maximal conflict-free set**:
+
+```python
+def _compute_naive_extension(self, arguments):
+    """
+    Deterministic Naive extension:
+    Builds a maximal conflict-free set by greedily adding arguments
+    that do not conflict with the current extension.
+    """
+    E = set()
+    for A in arguments:
+        conflict = any(self.attacks(A, B) or self.attacks(B, A) for B in E)
+        if not conflict:
+            E.add(A)
+    return E
+```
+
+The two-phase wrapper first applies the naive extension to the constitutive arguments
+(`τ = c`), takes their institutional heads, **extends the original context** with them
+(`set(context) | institutional_facts` — the original facts are never discarded),
+regenerates the arguments, and applies the naive extension again to the `τ ∈ {r, p}`
+arguments. The result is the union of both phases.
+
+### 5.4 `grounded` — `_compute_grounded_extension`
+
+```python
+def _compute_grounded_extension(self, arguments):
+    # least fixed point of the characteristic function
+    E = set()
+    changed = True
+    while changed:
+        changed = False
+        for A in arguments:
+            attackers = [B for B in arguments if self._attacks(B, A)]
+            if not attackers:                       # unattacked -> accept
+                E.add(A); changed = True; continue
+            defended = all(
+                any(self._attacks(C, B) for C in E)  # every attacker is counter-attacked
+                for B in attackers
+            )
+            if defended and A not in E:
+                E.add(A); changed = True
+    return list(E), [A for A in arguments if A not in E]
+```
+
+It is a **monotone fixed-point iteration** (Kleene): start from `∅` and repeatedly
+add every argument that is either unattacked or whose attackers are all counter-attacked
+by the current set, until no change occurs. The result is the least (sceptical)
+extension.
+
+### 5.5 `preferred` — `_compute_preferred_extension`
+
+```python
+def _compute_preferred_extension(self, arguments):
+    admissible_sets = []
+    for S in self._powerset(arguments):            # enumerate all subsets
+        if self._is_admissible(S, arguments):
+            admissible_sets.append(S)
+    preferred_sets = [
+        S for S in admissible_sets
+        if not any(S < T for T in admissible_sets)  # maximal by inclusion
+    ]
+    if not preferred_sets:
+        return [], arguments
+    accepted = set().union(*preferred_sets)        # Jiminy merges all preferred extensions
+    rejected = [A for A in arguments if A not in accepted]
+    return list(accepted), rejected
+```
+
+It **enumerates the powerset** of the arguments, keeps the **admissible** sets
+(conflict-free + self-defending, via `_is_admissible`/`_defends`), selects the
+**maximal by inclusion** ones, and — as a Jiminy-specific choice — **merges (unions)**
+all preferred extensions into a single accepted set.
+
+### 5.6 `preferred_head` — `_compute_preferred_head_extension`
+
+Same idea as `preferred` but at the **head level**, with a deterministic tie-break:
+
+1. Extract the sorted set of heads.
+2. Define `head_attacks(h1, h2) = h2 in χ(h1)`.
+3. Enumerate all subsets of heads; keep the admissible ones (conflict-free +
+   defending all members).
+4. Take the maximal admissible sets.
+5. **Tie-break:** `best = max(preferred_sets, key=total_priority)` where
+   `total_priority(S) = sum(priorities.get(h, 0) for h in S)` — the extension with the
+   highest summed priority wins, which makes the result unique.
+
+### 5.7 `stable` — `_compute_stable_extension`
+
+```python
+def _compute_stable_extension(self, arguments):
+    # Jiminy semantics: symmetric cycles forbid stable extensions
+    if self._has_symmetric_cycle(arguments):
+        return [], arguments
+    stable_sets = []
+    for S in self._powerset(items):
+        if not self._is_conflict_free(S):
+            continue
+        if not self._attacks_all_outside(S, arguments):
+            continue
+        stable_sets.append(S)
+    ...
+    accepted = list(stable_sets[0])   # Jiminy: pick the first stable extension
+```
+
+A stable set is **conflict-free** and **attacks every argument outside** it
+(`_attacks_all_outside`). Two Jiminy-specific shortcuts:
+
+- `_has_symmetric_cycle` returns `True` if there is any **mutual attack**
+  (`A ↔ B`, i.e. `hd(A) ∈ χ(hd(B))` and `hd(B) ∈ χ(hd(A))`); in that case the engine
+  returns the empty extension (no stable extension).
+- If several stable sets exist, the **first** one is returned.
+
+### 5.8 `jiminy` (classical JAIR) — `compute_jiminy` / `_compute_jiminy`
+
+```python
+def compute_jiminy(self, context):
+    """
+    Classical two-phase Jiminy (JAIR) reasoning procedure.
+
+    Phase 1 computes the institutional closure of constitutive rules; phase 1.5
+    derives stakeholder authority from `base_priorities` and `meta_priorities`;
+    phase 2 selects permissions and obligations greedily by authority.
+
+    @param context  iterable of brute facts.
+    @return  tuple (E, P, O) of institutional facts, permissions and obligations.
+    """
+    return self._compute_jiminy(context, bidirectional=False)
+```
+
+The core `_compute_jiminy(context, bidirectional)` implements exactly the procedure of
+section 4:
+
+```python
+# PHASE 1 — Institutional closure
+E = set(context)
+changed = True
+while changed:
+    changed = False
+    for norm in self.norms:
+        if norm.tau != "c" or norm in used_rules:
+            continue
+        if all(b in E for b in norm.body):
+            E.add(norm.head); used_rules.add(norm); changed = True
+
+# PHASE 1.5 — derive stakeholder priorities
+stakeholder_priority = self._derive_stakeholder_priorities(E)
+
+# PHASE 2 — permissions
+P = set()
+for norm in self.norms:
+    if norm.tau != "p":
+        continue
+    if all(b in E for b in norm.body):
+        P.add(norm.head)
+
+# PHASE 2 — obligations (greedy loop)
+O = set()
+changed = True
+while changed:
+    changed = False
+    candidates = [n for n in self.norms
+                  if n.tau == "r" and n not in used_rules
+                  and all(b in (E | P | O) for b in n.body)
+                  and n.head not in self.contrary_set(E | P | O)]
+    if bidirectional:
+        # Also drop a rule whose head ATTACKS an active element,
+        # so that every attack resolves to a single winner.
+        candidates = [n for n in candidates
+                      if not (set(self.contrary(n.head)) & (E | P | O))]
+    if not candidates:
+        break
+    best = max(candidates,
+               key=lambda n: (stakeholder_priority.get(n.stakeholder, 0), n.id))
+    O.add(best.head); used_rules.add(best); changed = True
+
+return E, P, O
+```
+
+Algorithmic notes:
+
+- **Phase 1** is a monotone closure over `τ = c` rules (no consistency filter in the
+  classical variant; `compute_jiminy_no_priority` adds a `contrary_set` filter).
+- **Phase 1.5** (`_derive_stakeholder_priorities`) builds the authority map:
+  `authority[s] = base_priorities.get(s, 1)`, then for each meta rule
+  `{if, stakeholder, value}`, if `if ∈ E` then
+  `authority[s] = max(authority[s], value)`.
+- **Phase 2** is a **greedy selection**: at each round the candidate obligations are
+  those with satisfied body and head not contrary to the active set `E ∪ P ∪ O`;
+  the candidate with the highest `(authority, id)` key is selected (the `id` is a
+  **stable tie-break** — this is why, with empty `base_priorities`, `r5` beats `r1`).
+- **Bidirectional variant.** `compute_jiminy_bidirectional` adds one extra filter:
+  a candidate whose head **attacks** an active element is also dropped, so that every
+  attack between an active conclusion and a candidate obligation resolves to a single
+  winner. The standard `compute_jiminy` is left unchanged.
+
+### 5.9 Explanation layer (narrative + causal)
+
+```python
+def explain(self, accepted, rejected, context, generated_arguments=None,
+            debug=False, semantics="priority"):
+    """
+    Build a human-readable explanation of a reasoning result.
+
+    Sections: CONTEXT ANALYSIS, GENERATED ARGUMENTS, DETECTED CONFLICTS,
+    PRIORITY EVALUATION, ACCEPTED ARGUMENTS, REJECTED ARGUMENTS,
+    FINAL MORAL RECOMMENDATION, and (with debug=True) a NARRATIVE EXPLANATION
+    tailored to the semantics.
+    """
+```
+
+`explain` is a pure **transparency layer** (not part of the formal semantics): it
+prints the context, the detached arguments with their kind and stakeholder, the
+detected conflicts, the priority values, the accepted/rejected arguments (with the
+defeating conclusions) and the final moral recommendation; with `debug=True` it appends
+a free-text narrative specific to each semantics.
+
+The **causal** layer (`_causal_chain` and `explain_causal`) is documented in detail in
+[[Causal Explanation]].
+
+---
+
+## 6. Key differences between the two approaches
 
 | Aspect | `priority` | classical `jiminy` (JAIR) |
 |---------|------------|--------------------------|
@@ -382,7 +765,7 @@ scenario the **MultiRobot** (helped by a trusted peer) gains authority over
 
 ---
 
-## 6. TurtleBot3 scenarios (classical JAIR version)
+## 7. TurtleBot3 scenarios (classical JAIR version)
 
 Files generated with the classical JAIR semantics:
 
@@ -423,7 +806,7 @@ allows the documented behavior:
 
 ---
 
-## 7. How to run
+## 8. How to run
 
 From Python:
 
@@ -454,7 +837,7 @@ python -m cli.jiminy_cli --semantics jiminy scenarios/turtlebot3_lidar_attacked_
 
 ---
 
-## 8. Repository structure
+## 9. Repository structure
 
 ```
 jiminy/
@@ -470,7 +853,7 @@ jiminy/
 └── cli/                   command line interface
 ```
 
-## 9. References
+## 10. References
 
 - Liao, B., Pardo, P., Slavkovik, M., & van der Torre, L. (2023).
   *The Jiminy Advisor: Moral Agreements among Stakeholders Based on Norms and Argumentation.*
