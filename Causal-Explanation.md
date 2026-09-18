@@ -22,106 +22,151 @@ glance.
 
 This section situates the causal explanation layer with respect to the formal
 causal-calculus literature (Pearl's structural causal models, Halpern's actual
-causality) and clarifies precisely what the engine implements and what it does not.
+causality) and clarifies, precisely, **what the engine implements and what it does
+not**, so that the term "causal" is used in a defensible, technically correct sense.
 
-### 1.1 The normative system as a structural causal model
+### 1.1 From a normative scenario to a structural causal model
 
-Let a Jiminy scenario define the following sets of propositional variables:
+**Definition 1 (SCM induced by a scenario).** Let a Jiminy scenario be
+`S = (K, N, χ)` with:
 
-- `W = {w_1, …, w_m}` — **brute facts** (exogenous variables), fixed by the context;
-- `I = {i_1, …, i_k}` — **institutional facts** (endogenous variables), produced by
-  constitutive rules;
-- `D = {d_1, …, d_n}` — **deontic actions** (endogenous variables), obligations
-  (`τ = r`) and permissions (`τ = p`), produced by regulative/permissive rules.
+- `K = {w_1, …, w_m}` — **brute facts** (propositional variables), the context;
+- `N = {r_1, …, r_q}` — norms, each `r_j = (φ_1, …, φ_p) ⇒^{τ_j}_{s_j} ψ_j` with
+  `τ_j ∈ {c, r, p}` (norm type) and `s_j` the issuing stakeholder;
+- `χ` — the contrariety relation on conclusions.
 
-Each norm `(φ_1, …, φ_p) ⇒^{τ_s} ψ` defines a **structural equation**
-
-```
-ψ = f_ψ(φ_1, …, φ_p) = 1  iff  ∀j, φ_j = 1
-```
-
-i.e. a deterministic Boolean function of its premises. The collection
+Let `I` be the set of conclusions of the constitutive norms (`τ = c`) and `D` the set
+of conclusions of the regulative and permissive norms (`τ ∈ {r, p}`). The scenario
+induces a **structural causal model** (Pearl, 2009)
 
 ```
-M = (W, I ∪ D, F)   with   F = { f_ψ : ψ ∈ I ∪ D }
+M_S = (U, V, F)
 ```
 
-is a **structural causal model (SCM)** in the sense of Pearl (2009): exogenous
-variables `W`, endogenous variables `I ∪ D`, and one structural equation per endogenous
-variable. The **causal graph** `G = (V, E)` of `M` has an edge `φ_j → ψ` for every
-premise `φ_j` of the rule producing `ψ`. Since the model is deterministic and acyclic
-(constitutive rules expand the context in a fixpoint; regulative/permissive rules read
-from the closure), `G` is a **DAG**.
+where:
 
-A key property of deterministic SCMs: the **dependency graph is the causal graph**.
-Each edge `φ → ψ` satisfies the interventionist criterion — under `do(φ = 0)`, the
-value of `ψ` is forced to 0 (the rule cannot fire) — so every edge is a genuine
-causal edge, not merely a statistical dependency.
+- `U = K` is the set of **exogenous** variables (brute facts, fixed by the context);
+- `V = I ∪ D` is the set of **endogenous** variables;
+- `F = { f_ψ : ψ ∈ V }` is the set of **structural equations**, one per endogenous
+  variable, defined by the norm that produces it:
+
+```
+f_ψ(φ_1, …, φ_p) = 1   iff   ∀j, φ_j = 1        (ψ = r_j's conclusion)
+```
+
+i.e. a deterministic Boolean function (a conjunction) of the premises.
+
+The **causal graph** `G_S = (U ∪ V, E)` has an edge `(φ_j, ψ)` for every premise
+`φ_j` of the norm producing `ψ`.
+
+**Proposition 1.** `G_S` is a DAG, and every edge `(u, v) ∈ E` is a *causal* edge in
+the interventionist sense: `do(u = 0)` forces `v = 0` (ceteris paribus).
+
+*Proof sketch.* (i) Acyclicity: the evaluation of the model is a monotone fixpoint
+over the constitutive equations followed by a single pass over the regulative/
+permissive equations that read only from the closure, so no variable depends on
+itself. (ii) Causality of edges: since `f_v` is a conjunction of its premises,
+setting any premise to `0` under an intervention forces `f_v = 0` regardless of the
+other premises; hence each edge satisfies the interventionist criterion (Pearl,
+2009, §1.3) and is a genuine causal edge, not a mere statistical dependency. ∎
+
+*Remark.* In a **deterministic** SCM the dependency graph *is* the causal graph:
+there is no distinction between "dependence" and "causation". This is what licenses
+reading the derivation graph of the normative system as a causal graph at all.
 
 ### 1.2 What the engine computes: causal tracing (provenance)
 
-For an accepted deontic action `d ∈ D`, the causal explanation computed by
-`_causal_chain` is the **ancestor subgraph** `Anc_G(d)` of `d` in the causal DAG:
-the set of brute and institutional facts that causally determine `d`, together with
-the structural equations (rules) and their issuing stakeholders on the way. The
-recursive backward walk is exactly a traversal of `Anc_G(d)` from the node to its
-roots in `W`.
+**Definition 2 (causal tracing).** For a conclusion `ψ ∈ V`, its **causal tracing**
+is the ancestor subgraph of `ψ` in `G_S`:
 
-In the terminology of **actual causality** (Halpern, 2016), the facts of the chain
-together with the rules form a **sufficient cause** of `d` in the actual world: in a
-deterministic model, the actual value of every premise is *part of a cause* of the
-head, and the chain exhibits the dependency. The explanation is therefore a
-*provenance* (or *derivation*) explanation: it answers *"why is `d` the case?"* by
-exhibiting the causal dependency path from exogenous facts to `d`.
+```
+trc(ψ) = Anc_{G_S}(ψ) = { u ∈ U ∪ V : u →* ψ }
+```
 
-### 1.3 What the engine does not compute: interventions and counterfactuals
+together with, for each edge on the way, the structural equation (the rule) and its
+issuing stakeholder. The tracing is *complete* in the sense that
+`trc(ψ) ∩ U` is exactly the set of brute facts on which `ψ` depends.
 
-Full **causal inference** in the Pearl sense additionally requires:
+The method `Jiminy._causal_chain(ψ)` computes `trc(ψ)` by a recursive backward walk
+over the norms: the base case is a brute fact (no producing norm), and the recursive
+case follows the unique producing norm of `ψ` and recurses on its body.
 
-- the **intervention** operator `do(X = x)` — re-evaluating the model with the
-  structural equation of `X` replaced by a constant;
-- **counterfactual** queries — "would `d` have held had `w_j` not obtained?",
-  answered by the three-step procedure (abduction, action, prediction);
-- **causal discovery** — inferring the structure `G` from observational data.
+**Proposition 2 (tracing as a sufficient cause).** Let `M_S` be the SCM of Definition
+1, let `M` be the actual world (a total assignment) induced by the context `K`, and
+let `d ∈ D` be an accepted action with `d = 1` in `M`. Then the set of assignments
+that fix the ancestors `Anc(d)` to their actual values is a **sufficient cause** of
+`d = 1` in `M` (in the Halpern–Pearl sense, with the conjunction of the actual
+premise values as the candidate cause): fixing `trc(d) ∩ U` to its actual values
+forces `d = 1` under the structural equations, because the evaluation of the model is
+a deterministic function of `U`.
 
-None of these is implemented by the current explanation layer:
+*Proof sketch.* By the chain rule for SCMs (Pearl, 2009, §2.3), every endogenous
+variable is a deterministic function of the exogenous variables:
+`d = g_d(U)`. If `d = 1` in the actual world, then every premise on the derivation
+chain has value `1`, and re-evaluating `g_d` on the actual values of
+`trc(d) ∩ U ⊆ U` yields `1` again. Hence the actual ancestor assignment is
+sufficient for `d = 1`. ∎
 
-1. **No interventions.** The engine only traces the derivation of the *actual*
-   evaluation. It cannot answer `P(d | do(w_j))` or "what would happen if we removed
-   fact `w_j`". (This is a small extension: `do(w_j = 0)` amounts to re-running the
-   semantics on `context \ {w_j}`.)
-2. **No counterfactuals.** Consequently, no counterfactual explanation of the form
-   "had `w_j` not held, `d` would not have been recommended" is produced.
-3. **No causal discovery.** The structure `G` is **given by design** (the scenario
-   author's rules), not learned from data.
-4. **Determinism.** There is no probabilistic component, so "causal effect" cannot be
-   expressed as a difference of distributions; all statements are
-   deterministic-dependency statements.
+Consequently, the causal explanation answers the question *"why is `d` the case?"* by
+exhibiting a **sufficient causal dependency path** from the exogenous facts to `d`.
+In the argumentation-theoretic reading, it is a *provenance* (derivation)
+explanation: each node of the chain is a normative argument whose support is fully
+detached, and the chain is the sequence of detachment steps from the context to the
+accepted conclusion.
+
+### 1.3 The gap with respect to full causal inference
+
+Full **causal inference** in the Pearl sense comprises, beyond the model, three
+operator families:
+
+1. the **intervention** operator `do(X = x)` — re-evaluating the model with the
+   structural equation of `X` replaced by a constant;
+2. **counterfactual** queries — "would `d` have held had `w_j` not held?", answered
+   by the three-step procedure (abduction, action, prediction);
+3. **causal discovery** — inferring the structure `G` from observational data.
+
+**None of these is implemented** by the current explanation layer:
+
+- **No interventions.** The engine only traces the derivation of the *actual*
+  evaluation. It does not answer `P(d | do(w_j))` or "what happens if fact `w_j` is
+  removed". (This is a small extension: `do(w_j = 0)` amounts to re-running the
+  semantics on `K \ {w_j}` and comparing the extensions.)
+- **No counterfactuals.** Consequently, no counterfactual explanation of the form
+  "had `w_j` not held, `d` would not have been recommended" is produced.
+- **No causal discovery.** The structure `G_S` is **given by design** (the scenario
+  author's rules); it is not learned from data.
+- **Determinism.** There is no probabilistic component, so a "causal effect" cannot
+  be expressed as a difference of distributions; all statements are
+  deterministic-dependency statements.
 
 A further, subtler limitation concerns **rejected** actions: the reason an action is
 absent from the extension (defeat by a higher-authority contrary, or non-selection by
-the greedy procedure) is a **normative** fact about the semantics, not a causal fact
-about the SCM. The causal layer reports it as a *normative* reason, which is correct
-but should not be confused with causal tracing.
+the greedy procedure) is a **normative** fact about the semantics, *not* a causal
+fact about `M_S`. The causal layer reports it as a normative reason, which is the
+correct treatment, but it must not be confused with causal tracing: the SCM
+"explains" why a rejected action *would have held* if it had been selected, not why
+the semantics did not select it.
 
 ### 1.4 Terminological verdict
 
 | Claim | Status |
 |-------|--------|
-| "causal explanation" (explanation-by-derivation / provenance in a deterministic SCM) | **valid** — the traced paths are causal dependency paths in the interventionist sense |
-| "causal inference" (Pearl's do-calculus: interventions, counterfactuals, discovery) | **not valid** for the current implementation — only the model and the tracing are present, not the inference operators |
+| "causal explanation" (explanation-by-derivation / provenance over a deterministic SCM) | **valid** — the traced paths are causal dependency paths in the interventionist sense, and constitute a sufficient cause (Proposition 2) |
+| "causal inference" (Pearl's do-calculus: interventions, counterfactuals, discovery) | **not valid** for the current implementation — the model and the tracing are present; the inference operators are not |
 
-The recommended reading of this page is therefore: the Jiminy scenario *is* a
-deterministic SCM, and the causal explanation layer performs **causal tracing over the
-actual evaluation** of that SCM. It is a transparency component *over* the
-argumentation semantics (the explanation is independent of which semantics selected
-the extension), not a semantic itself.
+The recommended reading of this page is therefore: **a Jiminy scenario *is* a
+deterministic SCM, and the causal explanation layer performs causal tracing over the
+actual evaluation of that SCM.** It is a transparency component *over* the
+argumentation semantics — the explanation is independent of which semantics selected
+the extension — not a semantic itself.
 
 **References.**
 
 - Pearl, J. (2009). *Causality: Models, Reasoning, and Inference* (2nd ed.). Cambridge
   University Press.
 - Halpern, J. Y. (2016). *Actual Causality*. MIT Press.
+- Halpern, J. Y., & Pearl, J. (2005). *Causes and Explanations: A Structural-Model
+  Approach I. Causes.* Journal of Artificial Intelligence Research 24:111-135.
 - Liao, B., Pardo, P., Slavkovik, M., & van der Torre, L. (2023). *The Jiminy
   Advisor: Moral Agreements among Stakeholders Based on Norms and Argumentation.*
   Journal of Artificial Intelligence Research (JAIR).
