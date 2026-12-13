@@ -1,5 +1,10 @@
 # Causal Explanation
 
+> **Note:** This page documents the JIMINY transparency layer (`explain_causal`) that traces
+> deontic actions back to their motivating facts, institutions, rules and stakeholders. For
+> the opt-in structural causal model subsystem (SCMs, `do`-interventions, counterfactuals,
+> Halpern–Pearl actual causation, responsibility and blame), see [[Causal Reasoning]].
+
 This page documents the **causal explanation** layer of the Jiminy Engine
 (`jiminy/engine.py`). It is a *transparency* component: it is **not** part of the
 formal semantics, but it makes the result of any semantics **explainable** by
